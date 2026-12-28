@@ -380,8 +380,11 @@ function handle_connection {
                     ;;
                 "data")
                     if [ "$tmp" = "" ]; then
-                        tmp="$tmp_dir/rmate.$RANDOM.$$"
-                        touch "$tmp"
+                        # Create the receive buffer with mktemp: a unique,
+                        # unpredictable name created with mode 0600, so it can
+                        # not be a pre-planted symlink to a file the invoking
+                        # user can write ($RANDOM.$$ was guessable).
+                        tmp="$(mktemp "$tmp_dir/rmate.XXXXXXXX")" || exit 1
                     fi
 
                     dd bs=1 count=$value <&3 >>"$tmp" 2>/dev/null
