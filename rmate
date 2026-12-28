@@ -413,6 +413,15 @@ function handle_connection {
     log "Done"
 }
 
+# fail early if no receive buffer can be created: without --wait, a later
+# mktemp error is invisible and the saved changes would be lost
+#
+tmp_check="$(mktemp "$tmp_dir/rmate.XXXXXXXX")" || {
+    echo "Unable to create temporary files in $tmp_dir, check TMPDIR" 1>&2
+    exit 1
+}
+rm -f "$tmp_check"
+
 # connect to textmate and send command
 #
 exec 3<> "/dev/tcp/$host/$port"
