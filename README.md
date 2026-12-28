@@ -55,6 +55,30 @@ If you are logged in on the remote system, you can now just execute
 rmate test.txt
 ```
 
+##### UNIX socket
+
+On a machine shared with other users, every local user can connect to a forwarded TCP port.
+A recent OpenSSH can forward a UNIX socket instead, which only you can access:
+```ssh-conf
+Host example.com
+    RemoteForward /home/user/.rmate.socket 127.0.0.1:52698
+```
+
+Bash cannot connect to a UNIX socket itself, so `rmate` needs a proxy command for this, for
+example in `~/.rmate.rc` on the remote machine:
+```ini
+proxy_command: socat - UNIX-CONNECT:$HOME/.rmate.socket
+```
+
+The command is run by the shell and has to connect stdin and stdout to the socket. It has to
+exit once the editor closes the connection: `nc -U` may keep running (and `rmate --wait` with
+it), so `socat` is recommended. The command can
+also be set with `-P` or `RMATE_PROXY_COMMAND`. After `su` or `sudo`, `proxy_command` in the
+configuration file of another user is ignored.
+
+If the socket file is left over after a lost connection, the next forwarding fails. Setting
+`StreamLocalBindUnlink yes` in the `sshd_config` of the remote machine avoids this.
+
 ##### Editor also running on the remote machine
 
 If the remote machine runs an editor that listens on the same port (e.g. TextMate on a second
@@ -169,6 +193,8 @@ $ echo "hello TextMate" | ./rmate [arguments] -
 
     -H, --host HOST  Connect to HOST. Use 'auto' to detect the host from SSH.
     -p, --port PORT  Port number to use for connection.
+    -P, --proxy-command COMMAND
+                     Connect through COMMAND instead of host and port.
     -w, --[no-]wait  Wait for file to be closed by TextMate.
     -l, --line LINE  Place caret on line number after loading file.
     +N               Alias for --line, if N is a number (eg.: +5).

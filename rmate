@@ -57,6 +57,8 @@ hostname=$($(hostname_command))
 # default configuration
 host=localhost
 port=52698
+proxy_command=
+ignored_rc=
 eval home=$(builtin printf "~%q" "${SUDO_USER:-$LOGNAME}")
 
 function load_config {
@@ -65,6 +67,7 @@ function load_config {
 
     local host_pattern="^host(:[[:space:]]+|=)([^ ]+)"
     local port_pattern="^port(:[[:space:]]+|=)([0-9]+)"
+    local proxy_pattern="^proxy_command(:[[:space:]]+|=)(.+)"
 
     if [ -f "$rc_file" ]; then
         while read -r row; do
@@ -72,6 +75,14 @@ function load_config {
                 host=${BASH_REMATCH[2]}
             elif [[ "$row" =~ $port_pattern ]]; then
                 port=${BASH_REMATCH[2]}
+            elif [[ "$row" =~ $proxy_pattern ]]; then
+                # this gets executed: after su or sudo the file of another
+                # user may be loaded, which must not run commands as this one
+                if [[ "$rc_file" = /etc/* ]] || [ -O "$rc_file" ]; then
+                    proxy_command=${BASH_REMATCH[2]}
+                else
+                    ignored_rc=$rc_file
+                fi
             fi
         done < "$rc_file"
     fi
@@ -83,6 +94,7 @@ done
 
 host="${RMATE_HOST:-$host}"
 port="${RMATE_PORT:-$port}"
+proxy_command="${RMATE_PROXY_COMMAND:-$proxy_command}"
 
 tmp_dir="${TMPDIR:-/tmp}"
 
@@ -105,6 +117,9 @@ function showusage {
 -H, --host HOST  Connect to HOST. Use 'auto' to detect the host from
                  SSH. Defaults to $host.
 -p, --port PORT  Port number to use for connection. Defaults to $port.
+-P, --proxy-command COMMAND
+                 Connect through COMMAND instead of host and port, e.g. to
+                 use a UNIX socket.
 -w, --[no-]wait  Wait for file to be closed by TextMate.
 -l, --line LINE  Place caret on line number after loading file.
 +N               Alias for --line, if N is a number (eg.: +5).
@@ -122,6 +137,19 @@ function log {
     if [[ $verbose = true ]]; then
         echo "$@" 1>&2
     fi
+}
+
+# create a directory only this user can access and store its path in
+# $private_dir. mkdir fails if the name exists, symlinks included
+function make_private_dir {
+    local attempt
+
+    for attempt in 1 2 3 4 5; do
+        private_dir="$tmp_dir/rmate.$RANDOM$RANDOM.$$"
+        mkdir -m 700 "$private_dir" 2>/dev/null && return 0
+    done
+
+    return 1
 }
 
 function dirpath {
@@ -187,6 +215,10 @@ while [[ "$1" != "" ]]; do
             port=$2
             shift
             ;;
+        -P|--proxy-command)
+            proxy_command=$2
+            shift
+            ;;
         -w|--wait)
             nowait=false
             ;;
@@ -240,6 +272,10 @@ while [[ "$1" != "" ]]; do
 
     shift
 done
+
+if [[ -n "$ignored_rc" && -z "$proxy_command" ]]; then
+    echo "Ignoring proxy_command in $ignored_rc, the file belongs to another user" 1>&2
+fi
 
 if [[ "$host" = "auto" && "$SSH_CONNECTION" != "" ]]; then
     host=${SSH_CONNECTION%% *}
@@ -312,29 +348,29 @@ function open_file {
         displayname="$hostname:untitled"
     fi
 
-    echo "open" 1>&3
-    echo "display-name: $displayname" 1>&3
-    echo "real-path: $realpath" 1>&3
-    echo "data-on-save: yes" 1>&3
-    echo "re-activate: yes" 1>&3
-    echo "token: $filepath" 1>&3
+    echo "open" 1>&4
+    echo "display-name: $displayname" 1>&4
+    echo "real-path: $realpath" 1>&4
+    echo "data-on-save: yes" 1>&4
+    echo "re-activate: yes" 1>&4
+    echo "token: $filepath" 1>&4
 
     if [[ $new = true ]]; then
-        echo "new: yes"  1>&3
+        echo "new: yes"  1>&4
     fi
 
     if [ "$selection" != "" ]; then
-        echo "selection: $selection" 1>&3
+        echo "selection: $selection" 1>&4
     fi
 
     if [ "$filetype" != "" ]; then
-        echo "file-type: $filetype" 1>&3
+        echo "file-type: $filetype" 1>&4
     fi
 
     if [ "$filepath" != "-" ] && [ -f "$filepath" ]; then
         filesize=$(($(wc -c <"$realpath")))
-        echo "data: $filesize" 1>&3
-        cat "$realpath" 1>&3
+        echo "data: $filesize" 1>&4
+        cat "$realpath" 1>&4
     elif [ "$filepath" = "-" ]; then
         if [ -t 0 ]; then
             echo "Reading from stdin, press ^D to stop"
@@ -346,13 +382,13 @@ function open_file {
         data=$(cat; echo x)
         data=${data%x}
         filesize=$(($(echo -ne "$data" | wc -c)))
-        echo "data: $filesize" 1>&3
-        echo -n "$data" 1>&3
+        echo "data: $filesize" 1>&4
+        echo -n "$data" 1>&4
     else
-        echo "data: 0" 1>&3
+        echo "data: 0" 1>&4
     fi
 
-    echo 1>&3
+    echo 1>&4
 }
 
 function handle_connection {
@@ -390,11 +426,8 @@ function handle_connection {
                     ;;
                 "data")
                     if [ "$tmp" = "" ]; then
-                        # Create the receive buffer with mktemp: a unique,
-                        # unpredictable name created with mode 0600, so it can
-                        # not be a pre-planted symlink to a file the invoking
-                        # user can write ($RANDOM.$$ was guessable).
-                        tmp="$(mktemp "$tmp_dir/rmate.XXXXXXXX")" || exit 1
+                        make_private_dir || exit 1
+                        tmp="$private_dir/buffer"
                     fi
 
                     dd bs=1 count=$value <&3 >>"$tmp" 2>/dev/null
@@ -415,12 +448,14 @@ function handle_connection {
                 # keep the buffer if writing fails, it holds the only copy
                 if cat "$tmp" > "$token"; then
                     rm "$tmp"
+                    rmdir "${tmp%/*}"
                 else
                     echo "Unable to save $token, changes are kept in $tmp" 1>&2
                 fi
             else
                 content=$(cat "$tmp")
                 rm "$tmp"
+                rmdir "${tmp%/*}"
             fi
         fi
     done
@@ -429,24 +464,48 @@ function handle_connection {
 }
 
 # fail early if no receive buffer can be created: without --wait, a later
-# mktemp error is invisible and the saved changes would be lost
+# error is invisible and the saved changes would be lost
 #
-tmp_check="$(mktemp "$tmp_dir/rmate.XXXXXXXX")" || {
+make_private_dir || {
     echo "Unable to create temporary files in $tmp_dir, check TMPDIR" 1>&2
     exit 1
 }
-rm -f "$tmp_check"
+rmdir "$private_dir"
 
-# connect to textmate and send command
+# connect to textmate and send command, fd 3 reads and fd 4 writes
 #
-exec 3<> "/dev/tcp/$host/$port"
+if [ -n "$proxy_command" ]; then
+    target="proxy command"
 
-if [ $? -gt 0 ]; then
-    echo "Unable to connect to TextMate on $host:$port"
-    exit 1
+    make_private_dir && mkfifo "$private_dir/in" "$private_dir/out" || {
+        echo "Unable to create pipes for the proxy command in $tmp_dir" 1>&2
+        exit 1
+    }
+
+    # do not keep stderr of the caller open while the proxy is running
+    proxy_log=/dev/null
+    [[ $verbose = true ]] && proxy_log=/dev/stderr
+
+    (eval "$proxy_command" < "$private_dir/in" > "$private_dir/out" 2>"$proxy_log" &)
+
+    exec 4> "$private_dir/in" 3< "$private_dir/out"
+
+    rm "$private_dir/in" "$private_dir/out"
+    rmdir "$private_dir"
+else
+    target="$host:$port"
+
+    exec 3<> "/dev/tcp/$host/$port" && exec 4>&3 || {
+        echo "Unable to connect to TextMate on $target" 1>&2
+        exit 1
+    }
 fi
 
-read -r server_info 0<&3
+# the editor greets first, no greeting means there is no connection
+if ! read -r server_info 0<&3; then
+    echo "Unable to connect to TextMate on $target" 1>&2
+    exit 1
+fi
 
 log $server_info
 
@@ -457,7 +516,7 @@ done
 
 [[ $success = false ]] && exit 1
 
-echo "." 1>&3
+echo "." 1>&4
 
 if [[ $nowait = true ]]; then
     exec </dev/null >/dev/null 2>/dev/null
