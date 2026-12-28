@@ -278,6 +278,16 @@ function open_file {
     local data
 
     if [ "$filepath" != "-" ]; then
+        # the folder to save into must exist, otherwise saving would fail
+        local target="$filepath"
+        [[ "$target" = -* ]] && target="./$target"
+        local folder=$(dirname "$(resolvepath "$target")")
+
+        if [ ! -d "$folder" ]; then
+            echo "Unable to open $filepath, directory $folder does not exist." 1>&2
+            return 1
+        fi
+
         realpath=$(canonicalize "$filepath")
         log "$realpath"
 
@@ -402,11 +412,16 @@ function handle_connection {
         elif [[ "$cmd" = "save" ]]; then
             log "Saving $token"
             if [ "$token" != "-" ]; then
-                cat "$tmp" > "$token"
+                # keep the buffer if writing fails, it holds the only copy
+                if cat "$tmp" > "$token"; then
+                    rm "$tmp"
+                else
+                    echo "Unable to save $token, changes are kept in $tmp" 1>&2
+                fi
             else
                 content=$(cat "$tmp")
+                rm "$tmp"
             fi
-            rm "$tmp"
         fi
     done
 
