@@ -33,8 +33,8 @@
 
 # init
 #
-version="1.0.2"
-version_date="2019-04-08"
+version="1.0.3"
+version_date="2026-12-28"
 version_string="rmate-sh $version ($version_date)"
 
 # determine hostname
@@ -122,6 +122,19 @@ function log {
     if [[ $verbose = true ]]; then
         echo "$@" 1>&2
     fi
+}
+
+# create a directory only this user can access and store its path in
+# $private_dir. mkdir fails if the name exists, symlinks included
+function make_private_dir {
+    local attempt
+
+    for attempt in 1 2 3 4 5; do
+        private_dir="$tmp_dir/rmate.$RANDOM$RANDOM.$$"
+        mkdir -m 700 "$private_dir" 2>/dev/null && return 0
+    done
+
+    return 1
 }
 
 function dirpath {
@@ -390,11 +403,8 @@ function handle_connection {
                     ;;
                 "data")
                     if [ "$tmp" = "" ]; then
-                        # Create the receive buffer with mktemp: a unique,
-                        # unpredictable name created with mode 0600, so it can
-                        # not be a pre-planted symlink to a file the invoking
-                        # user can write ($RANDOM.$$ was guessable).
-                        tmp="$(mktemp "$tmp_dir/rmate.XXXXXXXX")" || exit 1
+                        make_private_dir || exit 1
+                        tmp="$private_dir/buffer"
                     fi
 
                     dd bs=1 count=$value <&3 >>"$tmp" 2>/dev/null
@@ -415,12 +425,14 @@ function handle_connection {
                 # keep the buffer if writing fails, it holds the only copy
                 if cat "$tmp" > "$token"; then
                     rm "$tmp"
+                    rmdir "${tmp%/*}"
                 else
                     echo "Unable to save $token, changes are kept in $tmp" 1>&2
                 fi
             else
                 content=$(cat "$tmp")
                 rm "$tmp"
+                rmdir "${tmp%/*}"
             fi
         fi
     done
@@ -429,13 +441,13 @@ function handle_connection {
 }
 
 # fail early if no receive buffer can be created: without --wait, a later
-# mktemp error is invisible and the saved changes would be lost
+# error is invisible and the saved changes would be lost
 #
-tmp_check="$(mktemp "$tmp_dir/rmate.XXXXXXXX")" || {
+make_private_dir || {
     echo "Unable to create temporary files in $tmp_dir, check TMPDIR" 1>&2
     exit 1
 }
-rm -f "$tmp_check"
+rmdir "$private_dir"
 
 # connect to textmate and send command
 #
