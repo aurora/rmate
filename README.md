@@ -55,6 +55,27 @@ If you are logged in on the remote system, you can now just execute
 rmate test.txt
 ```
 
+##### Editor also running on the remote machine
+
+If the remote machine runs an editor that listens on the same port (e.g. TextMate on a second
+Mac you log in to), the tunnel cannot use that port and `rmate` opens the file on the remote
+machine instead. Use a different port for the tunnel, in your local `~/.ssh/config`:
+```ssh-conf
+Host example.com
+    RemoteForward 52699 127.0.0.1:52698
+```
+
+and tell `rmate` on the remote machine to use it for SSH sessions only, e.g. in `~/.bashrc`
+(`~/.zshrc` if you use zsh):
+```bash
+if [[ -n $SSH_CLIENT || -n $SSH_TTY ]]; then
+    export RMATE_PORT=52699
+fi
+```
+
+Logged in locally on that machine, `rmate` keeps using the default port. Note that
+`RMATE_PORT` takes precedence over a port set in a configuration file.
+
 ##### Remote clients
 
 On some machines, where port forwarding is not possible, for example due to a missing ssh
