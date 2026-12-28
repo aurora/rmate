@@ -170,7 +170,6 @@ function canonicalize {
     echo "$result"
 }
 
-shopt -s extglob
 while [[ "$1" != "" ]]; do
     case $1 in
         -)
@@ -223,7 +222,10 @@ while [[ "$1" != "" ]]; do
             showusage
             exit 0
             ;;
-        \++([0-9]))
+        +*[!0-9]*)
+            filepaths+=("$1")
+            ;;
+        +[0-9]*)
             selections+=(${1:1})
             ;;
         *)
@@ -238,7 +240,6 @@ while [[ "$1" != "" ]]; do
 
     shift
 done
-shopt -u extglob
 
 if [[ "$host" = "auto" && "$SSH_CONNECTION" != "" ]]; then
     host=${SSH_CONNECTION%% *}
